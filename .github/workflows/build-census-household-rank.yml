@@ -1,0 +1,57 @@
+name: Build official Census PUMS household income ranking
+# One-time 2024 PUMS household backfill. Runs only on its own PR branch, never on main.
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/build-census-household-rank.yml
+      - scripts/build_census_household_rank.py
+      - scripts/validate_census_household_rank.py
+  workflow_dispatch:
+concurrency:
+  group: census-household-rank-2024
+  cancel-in-progress: true
+permissions:
+  contents: write
+jobs:
+  census-household-pums:
+    if: github.event_name == 'pull_request' && github.head_ref == 'feat/census-household-rank-2024' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: true
+          fetch-depth: 0
+          ref: feat/census-household-rank-2024
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify household parser with offline fixtures
+        run: python3 -m unittest scripts/test_build_census_household_rank.py -v
+      - name: Reuse already validated published household table
+        id: existing
+        shell: bash
+        run: |
+          if python3 scripts/validate_census_household_rank.py; then
+            echo "valid=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "valid=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download ALL 2024 Census ACS PUMS housing state files and aggregate weighted ranks
+        if: steps.existing.outputs.valid != 'true'
+        run: python3 -u scripts/build_census_household_rank.py --download --output data/income-census-household-2024.json
+      - name: Reject incomplete or invalid household table
+        run: python3 scripts/validate_census_household_rank.py
+      - name: Commit official data only to the PR branch
+        if: steps.existing.outputs.valid != 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/income-census-household-2024.json
+          if ! git diff --cached --quiet; then
+            git commit -m "data: publish official Census 2024 PUMS household income percentiles"
+            git pull --rebase origin feat/census-household-rank-2024
+            git push origin HEAD:feat/census-household-rank-2024
+          fi
